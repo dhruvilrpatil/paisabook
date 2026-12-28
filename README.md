@@ -1,3 +1,5 @@
+<div align="center">
+
 # PaisaBook
 
 PaisaBook is an income and expense ledger for keeping personal finances organized
@@ -7,6 +9,8 @@ iOS, and the web.
 > **Project status:** This repository contains an actively developed application.
 > To explore it locally, use the Firebase emulator demo below. A real Firebase
 > project is needed for connected use outside the demo.
+
+</div>
 
 ## What you can do
 
