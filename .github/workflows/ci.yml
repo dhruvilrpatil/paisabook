@@ -19,6 +19,7 @@ jobs:
           channel: stable
           flutter-version: 3.50.4
           cache: true
+      - run: flutter precache --universal
       - run: flutter pub get --enforce-lockfile
       - name: Generated code is up to date
         run: |
