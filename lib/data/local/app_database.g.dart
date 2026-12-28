@@ -434,8 +434,9 @@ class BookRow extends DataClass implements Insertable<BookRow> {
   /// it. Added in version 4.
   final String? categoryOrder;
 
-  /// What the account of this person had on the server for the categories, when this device
-  /// last compared its own with it. Tells what was changed here since. Added in version 5.
+  /// A JSON list: what the account of this person had on the server for the categories when this
+  /// device last compared, followed by what it sent since. Tells what was changed here. Added in
+  /// version 5.
   final String? settingsBase;
   const BookRow({
     required this.ledgerId,
