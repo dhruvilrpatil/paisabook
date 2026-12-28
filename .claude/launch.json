@@ -1,0 +1,52 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "paisabook-emulators",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "$env:JAVA_HOME='C:\\dev\\jdk-25.0.5.1+2'; $env:PATH=$env:JAVA_HOME+'\\bin;'+$env:PATH; npm run emulators"
+      ],
+      "port": 9099
+    },
+    {
+      "name": "paisabook-preview",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8090",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "build/web"
+      ],
+      "port": 8090,
+      "url": "http://localhost:8090"
+    },
+    {
+      "name": "paisabook-web",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "C:\\dev\\flutter\\bin\\flutter.bat run -d web-server --web-hostname 127.0.0.1 --web-port 8090 --no-web-resources-cdn"
+      ],
+      "port": 8090,
+      "url": "http://localhost:8090"
+    },
+    {
+      "name": "paisabook-live-checks",
+      "runtimeExecutable": "powershell",
+      "runtimeArgs": [
+        "-NoProfile",
+        "-Command",
+        "C:\\dev\\flutter\\bin\\flutter.bat run -d web-server --web-hostname 127.0.0.1 --web-port 8091 --no-web-resources-cdn -t integration_test/live_checks.dart"
+      ],
+      "port": 8091,
+      "url": "http://localhost:8091"
+    }
+  ]
+}

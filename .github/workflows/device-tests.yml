@@ -1,0 +1,74 @@
+name: Device tests
+
+# Started by hand, because macOS runners are expensive. It has never been run:
+# it was written on a computer without a phone, a phone emulator or a Mac.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.50.4
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # The last version becomes the default, which the Firebase emulators need.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            25
+      - run: flutter config --jdk-dir "$JAVA_HOME_21_X64"
+      - run: npm ci
+      - run: flutter pub get --enforce-lockfile
+      - name: Allow the phone emulator to use hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: npx firebase emulators:exec --only auth,firestore --project demo-paisabook "flutter test integration_test/app_smoke_test.dart && flutter test integration_test/live_checks_test.dart"
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+      - run: npm ci
+      - run: flutter pub get --enforce-lockfile
+      - name: Start an iPhone simulator
+        run: |
+          id=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl boot "$id"
+          echo "SIMULATOR=$id" >> "$GITHUB_ENV"
+      - run: npx firebase emulators:exec --only auth,firestore --project demo-paisabook "flutter test integration_test/app_smoke_test.dart -d $SIMULATOR && flutter test integration_test/live_checks_test.dart -d $SIMULATOR"

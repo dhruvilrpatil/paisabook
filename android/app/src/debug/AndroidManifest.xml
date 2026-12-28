@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Unencrypted traffic to the local emulators only. Release has no such file. -->
+    <application
+        android:networkSecurityConfig="@xml/local_emulator_network"
+        tools:ignore="MissingApplicationIcon"/>
+</manifest>

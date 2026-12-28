@@ -1,0 +1,242 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function uid() { return request.auth.uid; }
+    function verified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function id(x) { return x is string && x.matches('^[0-9a-f]{32}$'); }
+    function code(x) { return x is string && x.matches('^[A-HJ-NP-Z2-9]{8}$'); }
+    function exact(m, names) {
+      return m.keys().hasAll(names) && m.keys().hasOnly(names);
+    }
+    function audit(d) {
+      return d.updated_by == uid() && d.updated_at == request.time;
+    }
+    function book(l) { return /databases/$(database)/documents/ledgers/$(l); }
+    function member(l, u) {
+      let k = l + '_' + u;
+      return /databases/$(database)/documents/memberships/$(k);
+    }
+    function head(l) { return /databases/$(database)/documents/inviteHeads/$(l); }
+    function invite(c) { return /databases/$(database)/documents/inviteCodes/$(c); }
+    function attempt() { return /databases/$(database)/documents/inviteAttempts/$(uid()); }
+    function event(l, e) {
+      return /databases/$(database)/documents/ledgers/$(l)/events/$(e);
+    }
+    function owner(l) { return get(book(l)).data.owner_uid == uid(); }
+    function openGroup(l) {
+      let b = get(book(l)).data;
+      return b.kind == 'group' && b.archived == false;
+    }
+    function canRead(l) { return get(member(l, uid())).data.active == true; }
+    function canWrite(l) {
+      let m = get(member(l, uid())).data;
+      return m.active == true && m.role in ['admin', 'editor']
+        && get(book(l)).data.archived == false;
+    }
+    // A book of an account that is being deleted. Nobody gets it back, so what is deleted in it
+    // never changes the history of a book that somebody still uses.
+    function erasing(l) {
+      let b = get(book(l)).data;
+      return b.owner_uid == uid() && 'erasing' in b;
+    }
+    // The name of a picture that comes with the app, or a small photo.
+    function validPhoto(p) {
+      return (p is string && p.matches('^[a-z]{1,20}$'))
+        || (p is bytes && p.size() >= 1 && p.size() <= 32768);
+    }
+    function validBook(d) {
+      let fields = ['owner_uid','kind','name','currency','archived',
+                    'created_at','updated_at','updated_by'];
+      return d.keys().hasAll(fields) && d.keys().hasOnly(fields.concat(['photo','erasing']))
+        && (!('photo' in d) || validPhoto(d.photo))
+        && (!('erasing' in d) || (d.erasing == true && d.archived == true))
+        && d.kind in ['personal','group'] && d.currency == 'INR'
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 80
+        && d.archived is bool && audit(d);
+    }
+    match /ledgers/{l} {
+      allow get: if verified() && canRead(l);
+      allow create: if verified() && id(l) && validBook(request.resource.data)
+        && request.resource.data.owner_uid == uid()
+        && request.resource.data.archived == false
+        && request.resource.data.created_at == request.time
+        && getAfter(member(l, uid())).data.role == 'admin';
+      allow update: if verified() && resource.data.owner_uid == uid()
+        && !('erasing' in resource.data) && validBook(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['name','photo','archived','erasing','updated_at','updated_by'])
+        && (!request.resource.data.archived || !existsAfter(head(l))
+            || getAfter(head(l)).data.code == '');
+      // Last of all, together with the own membership and the pointer to the code.
+      allow delete: if verified() && resource.data.owner_uid == uid()
+        && 'erasing' in resource.data
+        && !existsAfter(member(l, uid())) && !existsAfter(head(l));
+    }
+
+    // Pay for one candidate in a separate, committed write. Never use
+    // getAfter for this gate. It also gates code collision checks.
+    function ticket(c) {
+      let a = get(attempt()).data;
+      return a.code == c
+        && request.time < a.at + duration.value(120, 's');
+    }
+    function validAttempt(u, d) {
+      return verified() && u == uid() && exact(d, ['code','at'])
+        && code(d.code) && d.at == request.time;
+    }
+    match /inviteAttempts/{u} {
+      allow get: if verified() && uid() == u;
+      allow create: if validAttempt(u, request.resource.data);
+      allow update: if validAttempt(u, request.resource.data)
+        && request.time >= resource.data.at + duration.value(60, 's');
+      // Not before another one would be allowed, so that it never makes guessing faster.
+      allow delete: if verified() && uid() == u
+        && request.time >= resource.data.at + duration.value(60, 's');
+    }
+    function live(c, d) {
+      return get(head(d.ledger_id)).data.code == c && openGroup(d.ledger_id)
+        && request.time < d.created_at + duration.value(d.ttl_hours, 'h');
+    }
+    function validHead(l, d) {
+      return exact(d, ['code','ttl_hours','updated_at','updated_by']) && audit(d)
+        && ((d.code == '' && d.ttl_hours == 0)
+          || (code(d.code) && lifetime(d.ttl_hours) && ticket(d.code)
+            && !exists(invite(d.code))
+            && getAfter(invite(d.code)).data.ledger_id == l
+            && getAfter(invite(d.code)).data.ttl_hours == d.ttl_hours));
+    }
+    // 1 and 24 are from apps before 0.1.2, and still work.
+    function lifetime(h) { return h is int && h in [1,24,168,720,1440]; }
+    match /inviteHeads/{l} {
+      allow get: if verified() && owner(l);
+      allow create, update: if verified() && owner(l) && openGroup(l)
+        && validHead(l, request.resource.data);
+      allow delete: if verified() && erasing(l);
+    }
+    function validInvite(c, d) {
+      return exact(d, ['ledger_id','created_by','created_at','ttl_hours'])
+        && id(d.ledger_id) && d.created_by == uid() && d.created_at == request.time
+        && lifetime(d.ttl_hours)
+        && owner(d.ledger_id) && openGroup(d.ledger_id)
+        && getAfter(head(d.ledger_id)).data.code == c;
+    }
+    match /inviteCodes/{c} {
+      allow get: if verified() && code(c) && ticket(c) && live(c, resource.data);
+      allow create: if verified() && code(c) && ticket(c)
+        && validInvite(c, request.resource.data);
+      allow list, delete: if verified() && erasing(resource.data.ledger_id);
+    }
+
+    function joining(l) {
+      let c = get(attempt()).data.code;
+      let d = get(invite(c)).data;
+      return ticket(c) && d.ledger_id == l && live(c, d);
+    }
+    function newMember(k, d) {
+      return exact(d, ['ledger_id','uid','role','active','joined_at','updated_at','updated_by'])
+        && id(d.ledger_id) && k == d.ledger_id + '_' + uid() && d.uid == uid()
+        && d.active == true && d.joined_at == request.time && audit(d)
+        && ((d.role == 'admin' && !exists(book(d.ledger_id))
+             && getAfter(book(d.ledger_id)).data.owner_uid == uid())
+          || (d.role == 'viewer' && joining(d.ledger_id)));
+    }
+    match /memberships/{k} {
+      allow get, list: if verified() && (resource.data.uid == uid()
+        || owner(resource.data.ledger_id)
+        || canRead(resource.data.ledger_id));
+      allow create: if verified() && newMember(k, request.resource.data);
+      allow update: if verified() && owner(resource.data.ledger_id)
+        && openGroup(resource.data.ledger_id) && resource.data.uid != uid()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['role','active','updated_at','updated_by'])
+        && request.resource.data.role in ['editor','viewer']
+        && request.resource.data.active is bool && audit(request.resource.data);
+      // Anybody may leave. Whoever is suspended may not, because a code would let them back
+      // in. When a book is erased all memberships go, and that of its owner with the book.
+      allow delete: if verified()
+        && ((resource.data.uid == uid() && resource.data.role != 'admin'
+             && resource.data.active == true)
+          || (erasing(resource.data.ledger_id) && (resource.data.uid != uid()
+             || !existsAfter(book(resource.data.ledger_id)))));
+    }
+
+    // How somebody appears to others: a name, and one of the pictures that come with the app.
+    function validPerson(d) {
+      return exact(d, ['name','avatar','updated_at','updated_by']) && audit(d)
+        && d.name is string && d.name.size() >= 1 && d.name.size() <= 80
+        && d.avatar is string && d.avatar.matches('^[a-z]{0,20}$');
+    }
+    // Private. Only copies of it, in the books somebody is in, are seen by others.
+    match /profiles/{u} {
+      allow get: if verified() && uid() == u;
+      allow create, update: if verified() && uid() == u
+        && validPerson(request.resource.data);
+      allow delete: if verified() && uid() == u;
+    }
+    // What somebody arranged for themselves in a book: own categories, limits and the order.
+    // Private as well, for all devices of the same account.
+    match /profiles/{u}/books/{l} {
+      allow get, list, delete: if verified() && uid() == u;
+      allow create, update: if verified() && uid() == u && canRead(l)
+        && exact(request.resource.data, ['settings','updated_at','updated_by'])
+        && audit(request.resource.data) && request.resource.data.settings is string
+        && request.resource.data.settings.size() <= 100000;
+    }
+    match /ledgers/{l}/people/{u} {
+      allow get, list: if verified() && canRead(l);
+      allow create, update: if verified() && uid() == u && canRead(l)
+        && validPerson(request.resource.data);
+      allow delete: if verified() && (uid() == u || erasing(l));
+    }
+
+    function validMoney(m) {
+      return m is map && exact(m, ['direction','amount_minor'])
+        && m.direction in ['credit','debit'] && m.amount_minor is int
+        && m.amount_minor > 0 && m.amount_minor <= 999999999999;
+    }
+    // Where an entry was made, in millionths of a degree, and within how many metres.
+    function validPlace(p) {
+      return p is map && exact(p, ['lat_e6','lng_e6','accuracy_m'])
+        && p.lat_e6 is int && p.lat_e6 >= -90000000 && p.lat_e6 <= 90000000
+        && p.lng_e6 is int && p.lng_e6 >= -180000000 && p.lng_e6 <= 180000000
+        && p.accuracy_m is int && p.accuracy_m >= 0 && p.accuracy_m <= 100000;
+    }
+    function validPatch(p, full) {
+      let fields = ['money','category','payment_mode','note','occurred_at'];
+      return p is map && p.keys().hasOnly(fields.concat(['place'])) && p.keys().size() > 0
+        && (!full || p.keys().hasAll(fields))
+        && (!('place' in p) || validPlace(p.place))
+        && (!('money' in p) || validMoney(p.money))
+        && (!('category' in p) || (p.category is string
+             && p.category.size() >= 1 && p.category.size() <= 60))
+        && (!('payment_mode' in p) || p.payment_mode in ['cash','upi','card','bank','other'])
+        && (!('note' in p) || (p.note is string && p.note.size() <= 500))
+        && (!('occurred_at' in p) || (p.occurred_at is timestamp
+             && p.occurred_at >= timestamp.date(1900,1,1)
+             && p.occurred_at < timestamp.date(2200,1,1)));
+    }
+    function validBase(l, d) {
+      let b = get(event(l, d.base_id)).data;
+      return b.entry_id == d.entry_id && b.created_by == d.created_by
+        && b.kind in ['create','edit'];
+    }
+    function validEvent(l, e, d) {
+      return exact(d, ['entry_id','base_id','kind','patch','created_by','updated_by','updated_at'])
+        && id(e) && id(d.entry_id) && audit(d)
+        && ((d.kind == 'create' && e == d.entry_id && d.base_id == ''
+             && d.created_by == uid() && validPatch(d.patch, true))
+          || (id(d.base_id) && d.entry_id != e && validBase(l, d)
+             && ((d.kind == 'edit' && validPatch(d.patch, false))
+               || (d.kind == 'delete' && d.patch is map && d.patch.keys().size() == 0))));
+    }
+    match /ledgers/{l}/events/{e} {
+      allow get, list: if verified() && canRead(l);
+      allow create: if verified() && canWrite(l) && validEvent(l, e, request.resource.data);
+      allow delete: if verified() && erasing(l);
+    }
+    // No other access is granted. In particular, nothing in a book that is in use can be
+    // deleted for good.
+  }
+}

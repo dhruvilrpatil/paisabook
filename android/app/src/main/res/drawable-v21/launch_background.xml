@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The night of HeadColors in lib/ui/theme.dart, so nothing flashes at the start. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/launch" />
+    <item android:drawable="@drawable/launch_mark" android:gravity="center" />
+</layer-list>

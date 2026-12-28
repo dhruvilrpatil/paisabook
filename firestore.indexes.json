@@ -1,0 +1,8 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    {"collectionGroup":"events","fieldPath":"patch","indexes":[]},
+    {"collectionGroup":"inviteAttempts","fieldPath":"code","indexes":[]},
+    {"collectionGroup":"inviteHeads","fieldPath":"code","indexes":[]}
+  ]
+}
